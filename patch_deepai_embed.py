@@ -50,6 +50,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import sqlite3
@@ -112,6 +113,20 @@ def backup_once(path: Path):
     return bak
 
 
+def detect_version(app: Path) -> str:
+    """Best-effort 9Router version for reporting (never a hard gate)."""
+    for cand in [app / "package.json", app.parent / "package.json"]:
+        try:
+            data = json.loads(cand.read_text())
+        except Exception:
+            continue
+        if data.get("name") == "9router" and data.get("version"):
+            return str(data["version"])
+        if data.get("version"):
+            return str(data["version"])
+    return "unknown"
+
+
 def run(cmd, **kw):
     return subprocess.run(cmd, capture_output=True, text=True, **kw)
 
@@ -170,17 +185,45 @@ def patch_custom_server(app: Path, node):
         return True
     starter = (HERE / "blocks/starter.txt").read_text()
     dispatch = (HERE / "blocks/dispatch.txt").read_text()
+
+    # --- starter insertion with fallbacks (version-flexible anchors) ---
+    inserted = False
     a1 = "let backgroundRefreshStarted = false;\n"
-    a2 = "    return handler(req, res);\n"
-    a3 = "    startBackgroundTokenRefreshFromCustomServer();\n  });"
-    for name, a in [("starter anchor", a1), ("dispatch anchor", a2), ("listening anchor", a3)]:
-        if text.count(a) != 1:
-            fail(f"custom-server.js: {name} occurs {text.count(a)} times (expected 1); refusing to patch")
-    text = text.replace(a1, a1 + "\n" + starter, 1)
-    text = text.replace(a2, dispatch + a2, 1)
-    text = text.replace(a3, "    startBackgroundTokenRefreshFromCustomServer();\n"
-                             "    // DeepAI lane starts together with 9Router (same process) - fail-open.\n"
-                             "    startDeepaiEmbedded();\n  });", 1)
+    if text.count(a1) == 1:
+        text = text.replace(a1, a1 + "\n" + starter, 1)
+        inserted = True
+    else:
+        m = re.search(r"let backgroundRefreshStarted\s*=\s*false;\n", text)
+        if m:
+            text = text[:m.end()] + "\n" + starter + text[m.end():]
+            inserted = True
+        elif "function startBackgroundTokenRefreshFromCustomServer" in text:
+            i = text.index("function startBackgroundTokenRefreshFromCustomServer")
+            text = text[:i] + starter + "\n" + text[i:]
+            inserted = True
+        else:
+            m = re.search(r"process\.env\.NINEROUTER_PEER_TOKEN\s*=.*?\n", text)
+            if m:
+                text = text[:m.end()] + "\n" + starter + text[m.end():]
+                inserted = True
+    if not inserted:
+        fail("custom-server.js: no starter anchor found in any known form; refusing to patch")
+
+    # --- dispatch insertion: the `return handler(req, res)` that follows the
+    # x-9r-peer-token stamping inside the wrapped createServer handler ---
+    i_tok = text.find('req.headers["x-9r-peer-token"] = PEER_TOKEN;')
+    m = re.search(r"return handler\(req,\s*res\);", text[i_tok:] if i_tok >= 0 else text)
+    if not m:
+        fail("custom-server.js: dispatch anchor (return handler(req,res)) not found; refusing to patch")
+    ins_at = (i_tok if i_tok >= 0 else 0) + m.start()
+    text = text[:ins_at] + dispatch + text[ins_at:]
+
+    # --- eager start on listening (best-effort; dispatch also starts lazily) ---
+    m = re.search(r"(startBackgroundTokenRefreshFromCustomServer\(\);\n)([ \t]*\}\);)", text)
+    if m:
+        text = text[:m.end(1)] + "    startDeepaiEmbedded();\n" + text[m.end(1):]
+    else:
+        log("custom-server.js: listening anchor not found; embedded app will start lazily on first /deepai/* request")
     backup_once(p)
     p.write_text(text)
     r = run([node, "--check", str(p)])
@@ -192,6 +235,15 @@ def patch_custom_server(app: Path, node):
 
 # ------------------------------------------------------------------ dashboard
 def patch_chunk(app: Path, node, node_id: str):
+    """Best-effort dashboard link patch (version-flexible, never fatal).
+
+    Discovery is by content, not hashed filename: candidate page chunks are
+    those containing the provider-object construction. Each sub-edit (modal
+    help paragraph, provider notice spread) is applied only if its anchor is
+    found in a known form; missing anchors warn and skip that sub-edit. A
+    syntax failure restores the chunk and warns instead of aborting the
+    whole install — the core /deepai mount does not depend on this UI link.
+    """
     base = app / ".next-cli-build/static/chunks"
     if not base.exists():
         log("dashboard chunk: .next-cli-build not found, skipping UI link")
@@ -199,7 +251,11 @@ def patch_chunk(app: Path, node, node_id: str):
     modal = (HERE / "blocks/modal-paragraph.txt").read_text().replace(OLD_NODE_ID, node_id)
     if not modal.rstrip().endswith(","):
         modal = modal.rstrip() + ","
-    spread = (HERE / "blocks/ty-spread.txt").read_text().replace(OLD_NODE_ID, node_id)
+    # Modal condition via URL path instead of a minified variable name:
+    # replace everything up to the first "&&" with a pathname test.
+    if "&&" in modal:
+        modal = f'window.location.pathname.includes("{node_id}")' + modal[modal.index("&&"):]
+    spread_tpl = (HERE / "blocks/ty-spread.txt").read_text().replace(OLD_NODE_ID, node_id)
     xai = "Use a direct xAI API key from console.x.ai. This is separate from Grok Build OAuth."
     applied = False
     for cand in sorted(base.rglob("page-*.js")):
@@ -207,30 +263,39 @@ def patch_chunk(app: Path, node, node_id: str):
             t = cand.read_text(errors="ignore")
         except Exception:
             continue
-        if "ty=w?{id:w.id" not in t:
+        m_ty = re.search(r"(\w+)=(\w+)\?\{id:\2\.id,", t)
+        if not m_ty:
             continue
         if "daily-time-sync/user/" in t:
             log(f"dashboard chunk {cand.name}: UI link already present, skipping")
             applied = True
             continue
-        # modal paragraph after the xAI help paragraph
+        orig = t
+        changed = False
+        # modal paragraph after the xAI help paragraph (either sub-edit may skip)
         xi = t.find(xai)
-        if xi < 0:
-            log(f"dashboard chunk {cand.name}: xAI anchor missing, skipping UI link")
+        if xi >= 0:
+            ins = t.find('"}),', xi)
+            if ins >= 0:
+                pos = ins + len('"}),')
+                t = t[:pos] + modal + t[pos:]
+                changed = True
+            else:
+                log(f"dashboard chunk {cand.name}: modal insert point missing, skipping modal help")
+        else:
+            log(f"dashboard chunk {cand.name}: xAI anchor missing, skipping modal help")
+        # provider notice spread inside the synthetic provider object (detected var)
+        wvar = m_ty.group(2)
+        tm = re.search(rf"type:{re.escape(wvar)}\.type\}}", t[m_ty.start():m_ty.start() + 1200])
+        if tm:
+            spread = spread_tpl.replace("w.id", f"{wvar}.id")
+            wend = m_ty.start() + tm.start()
+            t = t[:wend] + f"type:{wvar}.type" + spread + t[wend + len(f"type:{wvar}.type}}"):]
+            changed = True
+        else:
+            log(f"dashboard chunk {cand.name}: ty type anchor missing, skipping provider notice")
+        if not changed:
             continue
-        ins = t.find('"}),', xi)
-        if ins < 0:
-            log(f"dashboard chunk {cand.name}: modal insert point missing, skipping UI link")
-            continue
-        pos = ins + len('"}),')
-        t = t[:pos] + modal + t[pos:]
-        # provider notice spread inside the ty synthetic object
-        ti = t.find("ty=w?{id:w.id")
-        wend = t.find("type:w.type}", ti, ti + 900)
-        if wend < 0:
-            log(f"dashboard chunk {cand.name}: ty anchor missing, skipping UI link")
-            continue
-        t = t[:wend] + "type:w.type" + spread + t[wend + len("type:w.type}"):]
         bak = backup_once(cand)
         cand.write_text(t)
         code = ("const fs=require('fs'),vm=require('vm');"
@@ -238,7 +303,9 @@ def patch_chunk(app: Path, node, node_id: str):
         r = run([node, "-e", code, str(cand)])
         if r.returncode != 0:
             shutil.copy2(bak, cand)
-            fail(f"dashboard chunk syntax check failed, restored from {bak}:\n{(r.stderr or r.stdout)[:800]}")
+            log(f"dashboard chunk {cand.name}: syntax check failed, restored original "
+                f"(UI link skipped for this version; core mount unaffected)")
+            continue
         log(f"dashboard chunk {cand.name}: Get API Key link installed (backup {bak.name})")
         applied = True
     if not applied:
@@ -438,6 +505,7 @@ def main():
     app = find_app_dir(args.app_dir)
     node = find_node()
     log(f"9Router app dir: {app}")
+    log(f"9Router version detected: {detect_version(app)} (no hard version gate)")
     log(f"node id: {node_id} | prefix: {args.prefix} | port: {args.port}")
 
     if args.check_only:
@@ -461,7 +529,7 @@ def main():
         if base.exists():
             for cand in base.rglob("page-*.js"):
                 t = cand.read_text(errors="ignore")
-                if "ty=w?{id:w.id" in t:
+                if re.search(r"\w+=\w+\?\{id:\w+\.id,", t) or "daily-time-sync/user/" in t:
                     chunk_ok = "daily-time-sync/user/" in t
                     log(f"dashboard chunk {cand.name}: UI link {'present' if chunk_ok else 'MISSING'}")
                     break

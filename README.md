@@ -92,6 +92,37 @@ Tambah akun lagi belakangan: jalankan patcher dengan `--lane-key-file` dan
 Add API Key provider deepai — auth overlay akan menerimanya, dan lane key baru
 yang valid akan dibuatkan akun otomatis setelah lolos katalog DeepAI.
 
+## Aturan fleksibel versi (berlaku untuk patcher ini dan patcher Fusion)
+
+Repo ini **terpisah** dari patcher Copilot Fusion:
+https://github.com/fajrisilmi6-prog/9router-copilot-fusion-patch —
+keduanya boleh dijalankan bergantian dalam urutan apa pun, lalu 9Router
+dihidupkan sekali. Aturan main kedua patcher sama:
+
+1. **Tidak dipin ke nama file hash.** Chunk dashboard ditemukan dari isi
+   (konstruksi objek provider), bukan dari nama `page-<hash>.js`; nama lama
+   hanya fast-path. Bundle DeepAI sendiri disalin utuh dari checkout sumber,
+   jadi inti mount tidak bergantung pada chunk sama sekali.
+2. **Versi dideteksi dan dilaporkan, tidak digate.** `--check-only` mencetak
+   versi 9Router hasil deteksi `package.json` dan status tiap komponen.
+3. **Tulis hanya bila anchor terverifikasi.** Setiap edit wajib cocok,
+   file asli dibackup sebagai `<file>.pre-deepai.bak` dulu, hasil dicek
+   sintaks, dan file dikembalikan bila cek gagal.
+4. **Degradasi per-fitur, bukan gagal total.** Link UI adalah fitur opsional:
+   bila anchor chunk berubah di versi baru, langkah itu dilewati dengan
+   warning dan mount inti + auth lane-key tetap terpasang. Anchor inti
+   `custom-server.js` punya beberapa bentuk fallback; bila semuanya tidak
+   ada, patcher berhenti dengan laporan anchor mana yang hilang.
+5. **Idempoten.** Menjalankan ulang patcher yang sudah terpasang adalah
+   no-op yang melaporkan `ALL APPLIED`.
+6. **Parameter di atas hardcode.** `--app-dir`, `--source`, `--prefix`,
+   `--node-id`, `--port`, `--username`, `--lane-key-file` semuanya opsi CLI;
+   tidak ada secret di repo.
+7. **Data di luar folder paket adalah sumber kebenaran.** Update npm hanya
+   mengganti folder aplikasi; `~/.9router/**` (DB 9Router, DB embedded,
+   gateway key) selamat. Setelah update: jalankan `--check-only` kedua
+   patcher, pasang yang hilang, lalu restart 9Router sekali.
+
 ## Rollback
 
 Patcher menyimpan salinan asli file yang diubah sebagai
