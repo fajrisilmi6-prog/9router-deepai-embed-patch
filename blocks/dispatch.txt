@@ -1,0 +1,35 @@
+    // --- DeepAI lane embedded in this same process/port (no separate port/process) ---
+    // Mounted at /deepai/ so it never collides with 9Router's own /v1, /api, dashboard.
+    // The embedded Express app still sees req.url with the /deepai prefix stripped by the
+    // rewrite below only for the routing decision; we pass the FULL original path and let
+    // Express match after stripping the mount prefix here.
+    if (typeof req.url === "string" && (req.url === "/deepai" || req.url.startsWith("/deepai/"))) {
+      const serveEmbedded = (embeddedApp) => {
+        if (res.writableEnded) return;
+        const originalUrl = req.url;
+        req.url = req.url.slice("/deepai".length) || "/";
+        req.originalUrl = originalUrl;
+        try {
+          const out = embeddedApp(req, res);
+          if (out && typeof out.catch === "function") {
+            out.catch((e) => {
+              console.error("[deepai-embedded] handler error:", e && e.message ? e.message : e);
+              if (!res.headersSent) { res.statusCode = 500; res.setHeader("content-type", "application/json"); res.end(JSON.stringify({ error: { message: "DeepAI embedded gateway error.", type: "api_error", code: "deepai_embedded_error", param: null } })); }
+            });
+          }
+        } catch (e) {
+          console.error("[deepai-embedded] handler throw:", e && e.message ? e.message : e);
+          if (!res.headersSent) { res.statusCode = 500; res.setHeader("content-type", "application/json"); res.end(JSON.stringify({ error: { message: "DeepAI embedded gateway error.", type: "api_error", code: "deepai_embedded_error", param: null } })); }
+        }
+      };
+      if (deepaiHandler) {
+        serveEmbedded(deepaiHandler);
+      } else {
+        // First hit may race the eager start on listening; wait for it instead of falling to Next.
+        startDeepaiEmbedded().then((embeddedApp) => {
+          if (embeddedApp) serveEmbedded(embeddedApp);
+          else if (!res.headersSent && !res.writableEnded) { res.statusCode = 503; res.setHeader("content-type", "application/json"); res.end(JSON.stringify({ error: { message: "DeepAI embedded gateway unavailable.", type: "api_error", code: "deepai_embedded_unavailable", param: null } })); }
+        }).catch(() => {});
+      }
+      return;
+    }

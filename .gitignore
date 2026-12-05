@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+*.bak
+*.pre-deepai.bak
+*.db
+*.db-wal
+*.db-shm
+*-key.txt
+*.key
+.env
+keys/

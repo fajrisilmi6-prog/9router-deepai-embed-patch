@@ -1,0 +1,51 @@
+// --- DeepAI embedded lane (bundled into 9Router; starts with 9Router, same process/port) ---
+// Lazy singleton: created on first /deepai/* request OR eagerly on server listening.
+// Fail-open: any failure logs and leaves 9Router untouched (handler stays null -> Next handles).
+let deepaiHandler = null;
+let deepaiStartPromise = null;
+function getDeepaiHandler() { return deepaiHandler; }
+function startDeepaiEmbedded() {
+  if (deepaiStartPromise) return deepaiStartPromise;
+  deepaiStartPromise = (async () => {
+    const os = require("os");
+    const home = os.homedir();
+    const dataDir = process.env.DEEPAI_DATA_DIR || path.join(home, ".9router", "deepai");
+    const dbPath = process.env.DEEPAI_DATABASE || path.join(dataDir, "deepai.db");
+    const pricingCache = process.env.DEEPAI_PRICING_CACHE || path.join(dataDir, "pricing.json");
+    fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    const deepaiDir = path.join(__dirname, "deepai");
+    const serverUrl = pathToFileURL(path.join(deepaiDir, "server.js")).href;
+    const mod = await import(serverUrl);
+    // Import the deepai modules the same way its own start() does, but WITHOUT listen().
+    const { openDatabase } = await import(pathToFileURL(path.join(deepaiDir, "src", "db.js")).href);
+    const { installMachineIdFromDatabase } = await import(pathToFileURL(path.join(deepaiDir, "src", "deepai", "machine.js")).href);
+    const { installUpstreamPool } = await import(pathToFileURL(path.join(deepaiDir, "src", "deepai", "transport.js")).href);
+    const { initPricing, startPricingRefresh, pricingStatus } = await import(pathToFileURL(path.join(deepaiDir, "src", "pricing.js")).href);
+    const log = (m) => console.log("[deepai-embedded] " + m);
+    const db = openDatabase(dbPath);
+    installMachineIdFromDatabase(db, log);
+    installUpstreamPool({ log });
+    const settings = {
+      logRequests: process.env.DEEPAI_LOG_REQUESTS !== "0",
+      githubNotice: !["0", "false"].includes(String(process.env.DEEPAI_GITHUB_NOTICE ?? "0").toLowerCase()),
+      trustProxy: false,
+    };
+    const app = mod.createApp(db, settings);
+    initPricing({ cachePath: pricingCache, log });
+    try { startPricingRefresh({ log }); } catch (e) { log("pricing refresh start failed: " + (e && e.message ? e.message : e)); }
+    try { const p = pricingStatus(); log(`pricing: ${p.source} (${p.priced}/${p.models} models, captured ${p.capturedAt})`); } catch {}
+    deepaiHandler = app;
+    log(`mounted at /deepai/ (same process/port as 9Router; db=${dbPath})`);
+    // Graceful-ish close with the host process lifetime.
+    const closeDb = () => { try { db.exec("PRAGMA wal_checkpoint(TRUNCATE)"); db.close(); } catch {} };
+    process.once("SIGINT", closeDb);
+    process.once("SIGTERM", closeDb);
+    return app;
+  })().catch((e) => {
+    console.error("[deepai-embedded] failed to start (9Router unaffected):", e && e.stack ? e.stack : e);
+    deepaiHandler = null;
+    return null;
+  });
+  return deepaiStartPromise;
+}
+
