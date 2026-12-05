@@ -3,9 +3,9 @@
 Memasang lane DeepAI Code ke dalam aplikasi 9Router sebagai mount internal
 `/deepai/` di proses dan port 9Router yang sama (default 20128). Tidak ada
 proses, port, atau aplikasi terpisah. Di dalam modal **Add API Key** provider
-deepai, lane key DeepAI juga diterima langsung (selain gateway key `sk-` yang
+deepai, API key DeepAI juga diterima langsung (selain gateway key `sk-` yang
 sudah ada), dan menu provider deepai menampilkan link “Get API Key” ke
-https://api.deepai.org/daily-time-sync/user/ tempat lane key diambil setelah
+https://api.deepai.org/daily-time-sync/user/ tempat API key diambil setelah
 login Google/Apple di https://deepai.org.
 
 ## Apa yang selamat saat update 9Router, apa yang hilang
@@ -19,7 +19,7 @@ Selamat (di luar folder paket, tidak tersentuh update):
 - `~/.9router/db/data.sqlite` — semua provider node/connection/combo/setting,
   termasuk node deepai yang baseUrl-nya sudah menunjuk mount internal
   `http://127.0.0.1:20128/deepai/v1`.
-- `~/.9router/deepai/deepai.db` — tabel accounts (lane key per akun) dan
+- `~/.9router/deepai/deepai.db` — tabel accounts (API key per akun) dan
   api_keys (gateway key). Akun dan gateway key tetap berlaku setelah patch
   dipasang ulang, tidak perlu seed ulang.
 - `~/.9router/deepai/pricing.json`, `~/.9router/deepai-gateway-key.txt`.
@@ -59,7 +59,7 @@ dengan `--source`. Setelah restart, hard refresh halaman provider deepai
 
 Prasyarat: Node.js >= 20.18.1 (22+ disarankan, untuk `node:sqlite`),
 9Router sudah terinstall dan pernah dijalankan sekali (membuat
-`~/.9router/db/data.sqlite`), dan lane key DeepAI dalam file mode 0600
+`~/.9router/db/data.sqlite`), dan API key DeepAI dalam file mode 0600
 (berisi hanya `userprofile.api_key`).
 
     git clone https://github.com/lavabyte/deepai-gateway.git ~/deepai-gateway
@@ -82,14 +82,14 @@ Opsi:
 - `--port 20128` — port 9Router tempat mount hidup.
 - `--app-dir PATH` — folder `app` paket 9Router (auto-detect secara default).
 - `--source PATH` — checkout deepai-gateway sumber bundle.
-- `--username NAME` — label akun; bila kosong dipakai `user-<hash8 lane key>`
+- `--username NAME` — label akun; bila kosong dipakai `user-<hash8 API key>`
   seperti gateway aslinya saat username tidak diketahui.
 - `--force` — salin ulang seluruh bundle. `--skip-ui` melewati patch link
   dashboard. `--skip-db` melewati langkah DB. `--check-only` hanya melapor.
 
 Tambah akun lagi belakangan: jalankan patcher dengan `--lane-key-file` dan
-`--username` akun baru. Di UI, lane key juga bisa langsung ditempel di modal
-Add API Key provider deepai — auth overlay akan menerimanya, dan lane key baru
+`--username` akun baru. Di UI, API key juga bisa langsung ditempel di modal
+Add API Key provider deepai — auth overlay akan menerimanya, dan API key baru
 yang valid akan dibuatkan akun otomatis setelah lolos katalog DeepAI.
 
 ## Aturan fleksibel versi (berlaku untuk patcher ini dan patcher Fusion)
@@ -134,7 +134,7 @@ dibiarkan.
 
 ## Keamanan
 
-Tidak ada secret di repo ini. Lane key hanya boleh berada di file 0600 lokal
+Tidak ada secret di repo ini. API key hanya boleh berada di file 0600 lokal
 dan di DB embedded (0600). Gateway key plaintext hanya ditulis patcher ke
 `~/.9router/deepai-gateway-key.txt` (0600). Jangan pernah commit file key,
 file DB, atau `.env`.

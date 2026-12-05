@@ -130,7 +130,7 @@ export function authenticate(db, options = {}) {
       return apiError(
         res,
         401,
-        'Missing API key. Pass it as "Authorization: Bearer ***" (gateway key) or your DeepAI lane key.',
+        'Missing API key. Pass it as "Authorization: Bearer ***" (gateway key) or your DeepAI API key.',
         'missing_api_key',
         'authentication_error',
       );
@@ -144,7 +144,7 @@ export function authenticate(db, options = {}) {
     if (resolved === null) {
       const hint = presented.startsWith('sk-')
         ? 'Unknown API key.'
-        : 'Unknown API key. If this is a DeepAI lane key, DeepAI did not accept it.';
+        : 'Unknown API key. If this is a DeepAI API key, DeepAI did not accept it.';
       return apiError(res, 401, hint, 'invalid_api_key', 'authentication_error');
     }
     const row = resolved.row;

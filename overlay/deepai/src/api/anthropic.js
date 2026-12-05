@@ -44,7 +44,7 @@ class ApiError extends Error {
 async function authorize(req, statements, db) {
   const presented = keyFromRequest(req);
   if (presented === undefined) {
-    throw new ApiError(401, 'authentication_error', 'Missing API key. Pass it as "x-api-key" or "Authorization: Bearer ***" (gateway key or DeepAI lane key).');
+    throw new ApiError(401, 'authentication_error', 'Missing API key. Pass it as "x-api-key" or "Authorization: Bearer ***" (gateway key or DeepAI API key).');
   }
   const resolved = await resolvePresentedKey(db, presented, statements.selectKey);
   if (resolved === null) throw new ApiError(401, 'authentication_error', 'Unknown API key.');
